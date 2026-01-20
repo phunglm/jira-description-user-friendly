@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <title>Wiki Tool: Scrollable Compare & Track Changes</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Định dạng hiển thị UI chuẩn Jira/Confluence */
+        .wiki-output h3 { font-size: 1.25rem; font-weight: bold; color: #172B4D; margin-top: 1.2rem; margin-bottom: 0.5rem; border-bottom: 1px solid #dfe1e6; padding-bottom: 4px; display: block; }
+        .wiki-output ul { margin-left: 1.5rem; list-style-type: disc; display: block; margin-bottom: 0.5rem; }
+        .wiki-output ul ul { list-style-type: circle; margin-top: 2px; }
+        .wiki-output li { margin-bottom: 4px; color: #172B4D; }
+        .wiki-output strong-italic { font-weight: bold; font-style: italic; color: #d97706; }
+        
+        /* Hiệu ứng Compare */
+        .diff-added { background-color: #acf2bd !important; color: #065f46 !important; font-weight: bold; padding: 0 2px; border-radius: 2px; }
+        .diff-removed { background-color: #fef08a !important; color: #854d0e !important; text-decoration: line-through; padding: 0 2px; border-radius: 2px; opacity: 0.7; }
+        
+        .tab-active { border-bottom: 3px solid #0052CC; color: #0052CC; }
+
+        /* Tùy chỉnh thanh cuộn cho đẹp */
+        .custom-scroll::-webkit-scrollbar { width: 6px; }
+        .custom-scroll::-webkit-scrollbar-track { background: #f1f1f1; }
+        .custom-scroll::-webkit-scrollbar-thumb { background: #ccc; border-radius: 10px; }
+        .custom-scroll::-webkit-scrollbar-thumb:hover { background: #999; }
+    </style>
+</head>
+<body class="bg-slate-50 p-4 md:p-8">
+    <div class="max-w-7xl mx-auto bg-white shadow-2xl rounded-xl overflow-hidden flex flex-col h-[92vh]">
+        <div class="flex bg-gray-100 border-b font-bold shrink-0">
+            <button onclick="switchTab('convert')" id="btn-conv" class="px-8 py-4 tab-active uppercase text-xs tracking-widest">1. Convert Mode</button>
+            <button onclick="switchTab('compare')" id="btn-comp" class="px-8 py-4 text-gray-400 uppercase text-xs tracking-widest border-l">2. Compare Mode</button>
+        </div>
+
+        <div id="pane-convert" class="flex-1 flex overflow-hidden p-6 gap-6">
+            <textarea id="inp-single" class="w-1/2 p-4 border-2 rounded-lg font-mono text-sm outline-none focus:border-blue-500 bg-gray-50 resize-none" placeholder="Dán nội dung Wiki tại đây..."></textarea>
+            <div id="out-single" class="w-1/2 p-4 border-2 rounded-lg bg-white overflow-y-auto wiki-output custom-scroll"></div>
+        </div>
+
+        <div id="pane-compare" class="hidden flex-1 flex flex-col overflow-hidden p-6">
+            <div class="grid grid-cols-2 gap-4 h-40 mb-4 shrink-0">
+                <textarea id="txt-v1" class="p-3 border rounded font-mono text-xs bg-gray-50 resize-none" placeholder="Nội dung cũ (V1)..."></textarea>
+                <textarea id="txt-v2" class="p-3 border rounded font-mono text-xs bg-gray-50 resize-none" placeholder="Nội dung mới (V2)..."></textarea>
+            </div>
+            
+            <div class="flex justify-center mb-6 shrink-0">
+                <button onclick="handleCompare()" class="bg-blue-600 hover:bg-blue-700 text-white px-16 py-3 rounded-full font-bold shadow-xl transition-all active:scale-95 uppercase text-sm">
+                    So sánh & Track Changes
+                </button>
+            </div>
+
+            <div class="grid grid-cols-2 gap-4 flex-1 overflow-hidden">
+                <div class="flex flex-col h-full overflow-hidden">
+                    <span class="text-center text-xs font-bold text-gray-400 mb-2 uppercase shrink-0 italic">Original (V1)</span>
+                    <div id="out-v1" class="flex-1 p-5 border-2 rounded-lg bg-slate-50 overflow-y-auto wiki-output custom-scroll shadow-inner"></div>
+                </div>
+                <div class="flex flex-col h-full overflow-hidden">
+                    <span class="text-center text-xs font-bold text-blue-600 mb-2 uppercase shrink-0 italic">Changes (Track Changes)</span>
+                    <div id="out-v2" class="flex-1 p-5 border-2 rounded-lg bg-white overflow-y-auto wiki-output shadow-sm custom-scroll"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- 1. MINI DIFF ENGINE ---
+        const MiniDiff = {
+            diffWords: function(s1, s2) {
+                const a1 = s1.split(/(\s+)/), a2 = s2.split(/(\s+)/);
+                const n = a1.length, m = a2.length;
+                const dp = Array.from({ length: n + 1 }, () => Array(m + 1).fill(0));
+                for (let i = 1; i <= n; i++) {
+                    for (let j = 1; j <= m; j++) {
+                        if (a1[i-1] === a2[j-1]) dp[i][j] = dp[i-1][j-1] + 1;
+                        else dp[i][j] = Math.max(dp[i-1][j], dp[i][j-1]);
+                    }
+                }
+                const res = [];
+                let i = n, j = m;
+                while (i > 0 || j > 0) {
+                    if (i > 0 && j > 0 && a1[i-1] === a2[j-1]) {
+                        res.unshift({ value: a1[i-1] }); i--; j--;
+                    } else if (j > 0 && (i === 0 || dp[i][j-1] >= dp[i-1][j])) {
+                        res.unshift({ value: a2[j-1], added: true }); j--;
+                    } else {
+                        res.unshift({ value: a1[i-1], removed: true }); i--;
+                    }
+                }
+                return res;
+            }
+        };
+
+        // --- 2. RENDERER ENGINE ---
+        function prepareLines(text) {
+            if(!text) return [];
+            return text.replace(/([^\n])(h3\.\s|\*\s|\*\*\s)/g, '$1\n$2').split('\n');
+        }
+
+        function renderContent(line) {
+            let l = line.trim();
+            if (!l) return "";
+            let processInlines = (str) => str.replace(/\*(.*?)\*/g, '<strong-italic>$1</strong-italic>');
+            
+            if (l.match(/^(<span.*?>)?h3\./)) return `<h3>${processInlines(l.replace('h3.', '').trim())}</h3>`;
+            if (l.match(/^(<span.*?>)?\*\*/)) return `<ul><ul><li>${processInlines(l.replace('**', '').trim())}</li></ul></ul>`;
+            if (l.match(/^(<span.*?>)?\*/)) return `<ul><li>${processInlines(l.replace('*', '').trim())}</li></ul>`;
+            
+            return `<div>${processInlines(l)}</div>`;
+        }
+
+        function fullRender(text) {
+            let lines = prepareLines(text);
+            let html = lines.map(line => renderContent(line)).join('');
+            return html.replace(/<\/ul><ul>/g, '').replace(/<\/ul><\/ul><ul><ul>/g, '');
+        }
+
+        // --- 3. UI TAB LOGIC ---
+        function switchTab(t) {
+            const paneConv = document.getElementById('pane-convert');
+            const paneComp = document.getElementById('pane-compare');
+            const btnConv = document.getElementById('btn-conv');
+            const btnComp = document.getElementById('btn-comp');
+
+            if (t === 'convert') {
+                paneConv.classList.remove('hidden');
+                paneComp.classList.add('hidden');
+                btnConv.classList.add('tab-active');
+                btnComp.classList.remove('tab-active', 'text-blue-600');
+                btnComp.classList.add('text-gray-400');
+            } else {
+                paneConv.classList.add('hidden');
+                paneComp.classList.remove('hidden');
+                btnComp.classList.add('tab-active');
+                btnComp.classList.remove('text-gray-400');
+                btnConv.classList.remove('tab-active');
+                btnConv.classList.add('text-gray-400');
+            }
+        }
+
+        // --- 4. ACTION LOGIC ---
+        document.getElementById('inp-single').oninput = (e) => {
+            document.getElementById('out-single').innerHTML = fullRender(e.target.value);
+        };
+
+        function handleCompare() {
+            const v1 = document.getElementById('txt-v1').value;
+            const v2 = document.getElementById('txt-v2').value;
+
+            document.getElementById('out-v1').innerHTML = fullRender(v1);
+
+            const diff = MiniDiff.diffWords(v1, v2);
+            let rawResult = "";
+            diff.forEach(part => {
+                if (part.added) rawResult += `<span class="diff-added">${part.value}</span>`;
+                else if (part.removed) rawResult += `<span class="diff-removed">${part.value}</span>`;
+                else rawResult += part.value;
+            });
+
+            document.getElementById('out-v2').innerHTML = fullRender(rawResult);
+        }
+    </script>
+</body>
+</html>
